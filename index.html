@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>AK-47 — Advanced JS Demo</title>
+<style>
+  :root {
+    --bg:#0f1724;
+    --panel:#0b1220;
+    --accent:#f59e0b;
+    --muted:#94a3b8;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;font-family:Inter,Segoe UI,Roboto,system-ui,Arial;background:linear-gradient(180deg,#071027 0%, #07121a 60%);color:#e6eef8}
+  .wrap{display:flex;gap:18px;padding:18px;height:100%}
+  .left{flex:1;display:flex;align-items:center;justify-content:center}
+  canvas{background:transparent;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,.6);max-width:100%;}
+  .panel{width:370px;background:linear-gradient(180deg,var(--panel),#071029);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;box-shadow:0 6px 20px rgba(2,6,23,.6)}
+  .title{font-weight:700;font-size:18px;display:flex;justify-content:space-between;align-items:center}
+  .controls{display:flex;flex-direction:column;gap:8px}
+  .row{display:flex;gap:8px;align-items:center}
+  button,select{background:#0b1220;border:1px solid rgba(255,255,255,.04);color:var(--muted);padding:8px 10px;border-radius:8px;cursor:pointer}
+  button.primary{background:var(--accent);color:#081018;border:none}
+  .stat{font-family:monospace;font-size:14px;color:#dbeafe}
+  .hint{font-size:12px;color:var(--muted)}
+  .big{font-size:20px;font-weight:700;color:#fff}
+  .footer{margin-top:auto;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="left">
+    <canvas id="gunCanvas" width="1100" height="520" role="img" aria-label="AK-47 demo canvas"></canvas>
+  </div>
+
+  <aside class="panel" aria-hidden="false">
+    <div class="title">
+      <div>AK-47 — Demo</div>
+      <div class="hint">Interactive</div>
+    </div>
+
+    <div class="controls">
+      <div class="row">
+        <div class="stat">Ammo: <span id="ammoText">30 / 30</span></div>
+        <div style="margin-left:auto" class="stat">Mode: <span id="modeText">AUTO</span></div>
+      </div>
+
+      <div class="row">
+        <button id="fireBtn" class="primary">Fire (Click / Hold)</button>
+        <button id="reloadBtn">Reload (R)</button>
+        <button id="modeBtn">Toggle Mode (M)</button>
+      </div>
+
+      <div class="row">
+        <label class="hint">Recoil:</label>
+        <input id="recoilRange" type="range" min="0" max="18" value="8" style="flex:1">
+      </div>
+
+      <div class="row">
+        <label class="hint">Muzzle flash:</label>
+        <input id="flashRange" type="range" min="0" max="40" value="18" style="flex:1">
+      </div>
+
+      <div class="row">
+        <label class="hint">Bullet speed:</label>
+        <input id="speedRange" type="range" min="4" max="18" value="12" style="flex:1">
+      </div>
+
+      <div class="row">
+        <div class="hint">Controls:</div>
+      </div>
+      <div class="row hint">Click / Hold — Fire (auto when holding)</div>
+      <div class="row hint">R — Reload, M / Space — Toggle fire mode</div>
+
+      <div class="footer">Built with Canvas — purely visual demo. No real-weapon instructions.</div>
+    </div>
+  </aside>
+</div>
+
+<script>
+/*
+  AK-47 Advanced demo (visual only).
+  Features:
+  - Draws a stylized AK on canvas using vector shapes
+  - Fire modes: AUTO / SINGLE / BURST
+  - Recoil, muzzle flash, shell ejection, bullet particles
+  - Reload animation (magazine drop/replace)
+  - Simple UI controls
+*/
+
+// ---- Setup ----
+const canvas = document.getElementById('gunCanvas');
+const ctx = canvas.getContext('2d', { alpha: true });
+let W = canvas.width, H = canvas.height;
+
+const ammoText = document.getElementById('ammoText');
+const modeText = document.getElementById('modeText');
+const fireBtn = document.getElementById('fireBtn');
+const reloadBtn = document.getElementById('reloadBtn');
+const modeBtn = document.getElementById('modeBtn');
+const recoilRange = document.getElementById('recoilRange');
+const flashRange = document.getElementById('flashRange');
+const speedRange = document.getElementById('speedRange');
+
+function resizeCanvas(){
+  // keep fixed resolution for deterministic look, but scale with CSS if needed
+  // leave W/H as is
+}
+resizeCanvas();
+
+// ---- State ----
+const state = {
+  fireMode: 'AUTO', // 'AUTO'|'SINGLE'|'BURST'
+  maxAmmo: 30,
+  ammo: 30,
+  isFiring: false,
+  isReloading: false,
+  recoil: parseFloat(recoilRange.value),
+  muzzleFlashStrength: parseFloat(flashRange.value),
+  bulletSpeed: parseFloat(speedRange.value),
+  recoilOffset: 0,
+  lastShotTime: 0,
+  autoFireRate: 95, // ms between shots in auto
+  burstCount: 3,
+  burstIndex: 0,
+  lastBurstShotTime: 0
+};
+
+// ---- Helpers ----
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function now(){ return performance.now(); }
+
+// ---- Particles: bullets & shells & flash ----
+let bullets = []; // {x,y,vx,vy,life}
+let shells = [];  // {x,y,vx,vy,rot,life}
+let flashes = []; // {x,y,life,size}
+
+function spawnBullet(x,y,angle){
+  const s = state.bulletSpeed;
+  bullets.push({
+    x, y,
+    vx: Math.cos(angle)*s + (Math.random()*0.6-0.3),
+    vy: Math.sin(angle)*s + (Math.random()*0.3-0.15),
+    life: 1200 + Math.random()*400
+  });
+}
+
+function spawnShell(x,y){
+  shells.push({
+    x,y,
+    vx: 2 + Math.random()*3,
+    vy: -2 - Math.random()*2,
+    rot: Math.random()*6,
+    life: 1600 + Math.random()*600
+  });
+}
+
+function spawnFlash(x,y){
+  flashes.push({x,y,life:80 + Math.random()*80, size:8 + Math.random()*state.muzzleFlashStrength});
+}
+
+// ---- Gun drawing primitives ----
+const gunPos = { x: W*0.28, y: H*0.56 }; // pivot / grip baseline
+const gunScale = 1.2;
+
+function drawGun(ctx, recoilOffset, sway=0, magDrop=0, magAngle=0){
+  ctx.save();
+  ctx.translate(gunPos.x, gunPos.y + recoilOffset);
+  ctx.scale(gunScale, gunScale);
+
+  // slight vertical tilt for aesthetic
+  ctx.rotate(-0.02 + Math.sin(sway)*0.006);
+
+  // Draw barrel (long) - metal
+  ctx.save();
+  ctx.fillStyle = '#19202b';
+  ctx.strokeStyle = '#0b1218';
+  ctx.lineWidth = 2;
+  // barrel
+  ctx.beginPath();
+  ctx.roundRect(40, -6, 360, 12, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // front sight
+  ctx.fillStyle = '#101520';
+  ctx.fillRect(390, -12, 20, 24);
+
+  // gas tube (top)
+  ctx.fillStyle = '#1e2937';
+  ctx.fillRect(80, -14, 180, 8);
+
+  // receiver/body
+  ctx.fillStyle = '#28323d';
+  ctx.beginPath();
+  ctx.roundRect(20, 6, 260, 36, 8);
+  ctx.fill();
+
+  // wooden stock (back)
+  ctx.fillStyle = '#7a3b14';
+  ctx.beginPath();
+  ctx.moveTo(-120, 6);
+  ctx.lineTo(-120, -34);
+  ctx.lineTo(10, -12);
+  ctx.lineTo(10, 28);
+  ctx.closePath();
+  ctx.fill();
+
+  // pistol grip
+  ctx.fillStyle = '#3d2b1a';
+  ctx.beginPath();
+  ctx.roundRect(120, 38, 44, 70, 10);
+  ctx.fill();
+
+  // magazine (slightly rotated during reload)
+  ctx.save();
+  ctx.translate(80, 36 + magDrop);
+  ctx.rotate(magAngle * Math.PI/180);
+  ctx.fillStyle = '#4a2f20';
+  ctx.beginPath();
+  ctx.moveTo(-6,0);
+  ctx.lineTo(40, 0);
+  ctx.quadraticCurveTo(52, 10, 42, 42);
+  ctx.lineTo(-6, 42);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // sights/rail
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(60, -22, 28, 8);
+
+  // small details
+  ctx.fillStyle = '#0b1016';
+  ctx.fillRect(30, -8, 8, 16);
+
+  ctx.restore();
+}
+
+// add helper to draw rounded rect if not present
+if (!CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function(x,y,w,h,r){
+    if (typeof r === 'number') r = {tl:r,tr:r,br:r,bl:r};
+    this.beginPath();
+    this.moveTo(x + r.tl, y);
+    this.lineTo(x + w - r.tr, y);
+    this.quadraticCurveTo(x + w, y, x + w, y + r.tr);
+    this.lineTo(x + w, y + h - r.br);
+    this.quadraticCurveTo(x + w, y + h, x + w - r.br, y + h);
+    this.lineTo(x + r.bl, y + h);
+    this.quadraticCurveTo(x, y + h, x, y + h - r.bl);
+    this.lineTo(x, y + r.tl);
+    this.quadraticCurveTo(x, y, x + r.tl, y);
+    this.closePath();
+  }
+}
+
+// ---- Firing logic ----
+function canShoot(){
+  return state.ammo > 0 && !state.isReloading;
+}
+
+function doShot(){
+  if (!canShoot()) return false;
+  // reduce ammo
+  state.ammo = Math.max(0, state.ammo - 1);
+  state.lastShotTime = now();
+  // recoil pulse
+  state.recoilOffset = - (6 + Math.random() * state.recoil / 1.4);
+  // muzzle flash
+  spawnFlash(gunPos.x + 380*gunScale, gunPos.y - 2);
+  // shell ejection
+  spawnShell(gunPos.x + 50, gunPos.y - 10);
+  // bullet
+  spawnBullet(gunPos.x + 420*gunScale, gunPos.y - 4);
+  // update UI
+  updateUI();
+  return true;
+}
+
+function handleFireAction(){
+  if (state.isReloading) return;
+  if (state.fireMode === 'SINGLE'){
+    if (canShoot()) doShot();
+  } else if (state.fireMode === 'BURST'){
+    // start burst if ammo available and not mid-burst
+    if (state.burstIndex === 0 && canShoot()){
+      burstFire();
+    }
+  } else { // AUTO
+    // trigger single shot immediately; auto loop handled in main loop via isFiring and autoFireRate
+    if (canShoot()) doShot();
+  }
+}
+
+async function burstFire(){
+  if (!canShoot() || state.isReloading) return;
+  state.burstIndex = 0;
+  const target = Math.min(state.burstCount, state.ammo);
+  const shotInterval = 110;
+  const start = now();
+  function burstStep(){
+    if (state.isReloading) return;
+    if (state.burstIndex >= target) { state.burstIndex = 0; return; }
+    if (!canShoot()) { state.burstIndex = 0; return; }
+    doShot();
+    state.burstIndex++;
+    setTimeout(burstStep, shotInterval);
+  }
+  burstStep();
+}
+
+// ---- Reload ----
+function reload(){
+  if (state.isReloading || state.ammo === state.maxAmmo) return;
+  state.isReloading = true;
+  // animate magazine drop & replace
+  const start = now();
+  const duration = 900; // ms
+  const startAmmo = state.ammo;
+  // simulation: after 600ms ammo resets to max
+  setTimeout(()=> {
+    state.ammo = state.maxAmmo;
+    state.isReloading = false;
+    updateUI();
+  }, 600);
+  updateUI();
+}
+
+// ---- UI updates ----
+function updateUI(){
+  ammoText.textContent = state.ammo + ' / ' + state.maxAmmo + (state.isReloading ? ' (reloading...)' : '');
+  modeText.textContent = state.fireMode;
+}
+
+// ---- Input handlers ----
+fireBtn.addEventListener('pointerdown', (e)=>{
+  e.preventDefault();
+  state.isFiring = true;
+  handleFireAction();
+});
+fireBtn.addEventListener('pointerup', ()=> state.isFiring = false);
+fireBtn.addEventListener('pointerleave', ()=> state.isFiring = false);
+
+reloadBtn.addEventListener('click', ()=> reload());
+modeBtn.addEventListener('click', ()=> toggleMode());
+
+recoilRange.addEventListener('input', ()=> state.recoil = parseFloat(recoilRange.value));
+flashRange.addEventListener('input', ()=> state.muzzleFlashStrength = parseFloat(flashRange.value));
+speedRange.addEventListener('input', ()=> state.bulletSpeed = parseFloat(speedRange.value));
+
+window.addEventListener('keydown', (e)=>{
+  if (e.key === 'r' || e.key === 'R') reload();
+  if (e.key === 'm' || e.key === 'M' || e.code === 'Space') toggleMode();
+  if (e.key === ' ') e.preventDefault();
+  if (e.key === 'f' || e.key === 'F') { state.isFiring = true; handleFireAction(); }
+});
+window.addEventListener('keyup', (e)=>{
+  if (e.key === 'f' || e.key === 'F') state.isFiring = false;
+  if (e.code === 'Space') state.isFiring = false;
+});
+
+// canvas pointer to fire
+canvas.addEventListener('pointerdown', (e)=>{
+  state.isFiring = true;
+  handleFireAction();
+});
+canvas.addEventListener('pointerup', ()=> state.isFiring = false);
+canvas.addEventListener('pointerleave', ()=> state.isFiring = false);
+
+// toggle fire mode
+function toggleMode(){
+  const modes = ['AUTO','SINGLE','BURST'];
+  let idx = modes.indexOf(state.fireMode);
+  idx = (idx+1) % modes.length;
+  state.fireMode = modes[idx];
+  updateUI();
+}
+
+// ---- Main loop ----
+let lastFrame = now();
+let magAnim = {drop:0,angle:0};
+
+function update(dt){
+  // auto fire handling
+  if (state.isFiring && state.fireMode === 'AUTO' && !state.isReloading){
+    if (now() - state.lastShotTime > state.autoFireRate){
+      if (canShoot()) doShot();
+    }
+  }
+  // recoil relaxation
+  state.recoilOffset = state.recoilOffset + (0 - state.recoilOffset) * clamp(0.06 * dt/16, 0, 1);
+
+  // bullets update
+  bullets = bullets.filter(b=>{
+    b.x += b.vx * dt/16;
+    b.y += b.vy * (dt/16);
+    b.life -= dt;
+    return b.life > 0 && b.x < W + 200;
+  });
+
+  // shells
+  shells = shells.filter(s=>{
+    s.x += s.vx * (dt/16);
+    s.y += s.vy * (dt/16);
+    s.vy += 0.12 * (dt/16); // gravity
+    s.rot += 0.08 * (dt/16);
+    s.life -= dt;
+    return s.life > 0 && s.y < H + 200;
+  });
+
+  // flashes
+  flashes = flashes.filter(f=>{
+    f.life -= dt;
+    return f.life > 0;
+  });
+
+  // magazine animation (if reloading)
+  if (state.isReloading){
+    magAnim.drop = Math.min(36, magAnim.drop + dt * 0.08);
+    magAnim.angle = Math.min(80, magAnim.angle + dt * 0.12);
+  } else {
+    magAnim.drop = magAnim.drop + (0 - magAnim.drop) * 0.12 * dt/16;
+    magAnim.angle = magAnim.angle + (0 - magAnim.angle) * 0.12 * dt/16;
+  }
+
+  // burst index decay handled by burstFire logic
+
+  // damping small tasks
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // background grid subtle
+  ctx.save();
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'rgba(20,28,38,0.08)');
+  g.addColorStop(1,'rgba(5,8,12,0.06)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H);
+  ctx.restore();
+
+  // floor shadow
+  ctx.save();
+  ctx.translate(gunPos.x-200, gunPos.y + 120);
+  ctx.scale(1.2, 0.36);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(200, 40, 300, 60, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+
+  // draw bullets (tracer lines)
+  for (let b of bullets){
+    const t = clamp(b.life/1200, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = 0.8 * (t);
+    ctx.beginPath();
+    ctx.moveTo(b.x - b.vx*0.8, b.y - b.vy*0.8);
+    ctx.lineTo(b.x, b.y);
+    ctx.lineWidth = 2 + (1-t)*3;
+    ctx.strokeStyle = 'rgba(245,158,11,' + (0.8*t) +')';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // draw shells (small copper)
+  for (let s of shells){
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(s.rot);
+    ctx.fillStyle = '#c78b3a';
+    ctx.fillRect(0,0,8,4);
+    ctx.restore();
+  }
+
+  // draw muzzle flash
+  for (let f of flashes){
+    const lifeRatio = f.life / 120;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const size = f.size * (1 + Math.random()*0.4) * (lifeRatio);
+    const gradient = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, size);
+    gradient.addColorStop(0, 'rgba(255,240,200,' + (0.9*lifeRatio) + ')');
+    gradient.addColorStop(0.4, 'rgba(255,160,40,' + (0.6*lifeRatio) + ')');
+    gradient.addColorStop(1, 'rgba(255,120,20,0)');
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.ellipse(f.x, f.y, size*1.6, size, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // shadow over gun
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  drawGun(ctx, state.recoilOffset, 0.4, magAnim.drop, magAnim.angle);
+  ctx.restore();
+
+  // HUD: crosshair and tracer hint
+  ctx.save();
+  ctx.translate(W*0.78, H*0.38);
+  ctx.fillStyle = 'rgba(255,255,255,0.03)';
+  ctx.beginPath();
+  ctx.arc(0,0,24,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(-32,0); ctx.lineTo(32,0); ctx.moveTo(0,-32); ctx.lineTo(0,32); ctx.stroke();
+  ctx.restore();
+
+  // ammo UI on canvas
+  ctx.save();
+  ctx.fillStyle = '#0b1220';
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.fillRect(W-290, H-90, 260, 64);
+  ctx.fillStyle = '#dbeafe';
+  ctx.font = '600 18px Inter, system-ui';
+  ctx.fillText('Ammo', W-270, H-54);
+  ctx.font = '700 34px monospace';
+  ctx.fillText(state.ammo + ' / ' + state.maxAmmo, W-140, H-40);
+  ctx.restore();
+}
+
+// animation loop
+function frame(){
+  const t = now();
+  const dt = t - lastFrame;
+  lastFrame = t;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+updateUI();
+requestAnimationFrame(frame);
+
+// small polish: when ammo 0, auto reload after a short delay
+setInterval(()=>{
+  if (state.ammo === 0 && !state.isReloading) reload();
+}, 1200);
+
+</script>
+</body>
+</html>
